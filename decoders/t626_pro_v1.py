@@ -1,7 +1,9 @@
-"""Extract the superadmin web password from a T626 Pro V1 / V2 (FW below V1.0.12) backup."""
+"""Extract web account passwords from a T626 Pro legacy backup."""
 
 import base64
 import re
+
+from .t626.device_info import extract_device_info
 
 CUSTOM_ALPHA = b"edcbaZYXWVUTSRQPONMLKJIHGFEDCBA+9876543210zyxwvutsrqponmlkjihgf/"
 STD_ALPHA = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
@@ -29,7 +31,7 @@ def _decrypt_config(config: bytes) -> str:
     return base64.b64decode(encoded).decode("latin-1", errors="replace")
 
 
-def extract_password(config: bytes) -> str:
+def extract_backup(config: bytes) -> tuple:
     if not config:
         raise ValueError("The T626 Pro V1 backup is empty")
     xml = _decrypt_config(config)
@@ -40,4 +42,16 @@ def extract_password(config: bytes) -> str:
     users = [password for username, password in accounts if username.strip().lower() == "superadmin"]
     if len(users) != 1:
         raise ValueError(f"Expected one superadmin account in T626 Pro V1 backup; found {len(users)}")
-    return users[0]
+    credentials = {"superadmin": users[0]}
+    admins = [password for username, password in accounts if username.strip().lower() == "admin"]
+    if len(admins) == 1:
+        credentials["admin"] = admins[0]
+    return credentials, extract_device_info(xml)
+
+
+def extract_credentials(config: bytes) -> dict:
+    return extract_backup(config)[0]
+
+
+def extract_password(config: bytes) -> str:
+    return extract_credentials(config)["superadmin"]

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive console for reading a superadmin password from a router backup."""
+"""Interactive console for reading web passwords from a router backup."""
 
 import os
 from pathlib import Path
@@ -36,7 +36,7 @@ def banner() -> None:
     print()
     print(style("╭" + "─" * WIDTH + "╮", "36"))
     for text, color in (
-        ("T3  /  SUPERADMIN EXTRACTOR", "1;36"),
+        ("T3  /  ADMIN PASSWORD EXTRACTOR", "1;36"),
         ("Router backup password reader", "90"),
     ):
         print(style("│", "36") + "  " + style(text, color) + " " * (WIDTH - len(text) - 2) + style("│", "36"))
@@ -62,9 +62,9 @@ def main() -> None:
     try:
         config = path.read_bytes()
         if choice == "1":
-            password = t623l.extract_password(config)
+            credentials, device_info = t623l.extract_backup(config)
         elif choice == "2":
-            password = t626_pro_v1.extract_password(config)
+            credentials, device_info = t626_pro_v1.extract_backup(config)
         else:
             heading("03", "Router details")
             mac = prompt("MAC address:")
@@ -73,14 +73,38 @@ def main() -> None:
                 raise ValueError("MAC address is required for T626 Pro V2")
             if not sn:
                 raise ValueError("GPON / Device SN is required for T626 Pro V2")
-            password = t626_pro_v2.extract_password(config, mac, sn)
+            credentials, device_info = t626_pro_v2.extract_backup(config, mac, sn)
+            if "gpon_sn" not in device_info:
+                device_info["gpon_sn_input"] = sn
+            if "mac" not in device_info:
+                device_info["mac_input"] = mac
 
         print()
         divider()
-        print(f"  {style('✓', '1;32')} {style('Password found', '1;32')}")
+        print(f"  {style('✓', '1;32')} {style('Backup decoded', '1;32')}")
         print()
-        print(f"  {style('User', '90')}      superadmin")
-        print(f"  {style('Password', '90')}  {style(password, '1')}")
+        print(f"  {style('Credentials', '1')}")
+        for username in ("superadmin", "admin"):
+            if username in credentials:
+                print(f"  {style('User', '90')}      {username}")
+                print(f"  {style('Password', '90')}  {style(credentials[username], '1')}")
+                print()
+        if choice == "1" and "admin" not in credentials:
+            print(style("  admin: no plaintext password in this backup (possibly a salted hash)", "90"))
+            print()
+        print(f"  {style('Device information', '1')}")
+        for key, input_key, label in (
+            ("gpon_sn", "gpon_sn_input", "GPON SN"),
+            ("mac", "mac_input", "Device MAC"),
+        ):
+            if key in device_info:
+                value = device_info[key]
+            elif input_key in device_info:
+                value = f"{device_info[input_key]} (input)"
+            else:
+                value = "not found in this backup"
+            print(f"  {style(label.ljust(13), '90')} {value}")
+        print()
         divider()
         print()
     except (OSError, ValueError, UnicodeError, ET.ParseError) as exc:

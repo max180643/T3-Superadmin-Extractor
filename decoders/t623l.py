@@ -1,8 +1,9 @@
-"""Extract the superadmin factory password from a T623L backup."""
+"""Extract web account passwords from a T623L backup."""
 
 import gzip
 import hashlib
 import hmac
+import re
 import subprocess
 import xml.etree.ElementTree as ET
 
@@ -84,15 +85,56 @@ def _decrypt_field(value: str) -> str:
     return _aes_decrypt(b"".join(blocks[:-1]), FIELD_KEY, blocks[-1]).split(b"\0", 1)[0].decode("utf-8")
 
 
-def extract_password(config: bytes) -> str:
+def _device_info(root: ET.Element) -> dict:
+    info = {}
+    for tag in ("X_HW_XgponDeviceInfo", "X_HW_GponDeviceInfo", "X_HW_ONTInfo"):
+        for element in root.iter(tag):
+            for field in ("GPONSerialNumber", "GPONSN", "ONTSN", "SerialNumber", "SN"):
+                if element.get(field):
+                    info.setdefault("gpon_sn", element.get(field).strip())
+            for field in ("MACAddress", "MacAddress", "BaseMACAddress", "DeviceMac"):
+                value = element.get(field, "").strip()
+                if re.fullmatch(r"(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}|[0-9a-fA-F]{12}", value):
+                    info.setdefault("mac", value)
+    for element in root.iter("DeviceInfo"):
+        for field in ("MACAddress", "MacAddress", "BaseMACAddress", "DeviceMac"):
+            value = element.get(field, "").strip()
+            if re.fullmatch(r"(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}|[0-9a-fA-F]{12}", value):
+                info.setdefault("mac", value)
+    return info
+
+
+def extract_backup(config: bytes) -> tuple:
     root = ET.fromstring(_decrypt_config(config))
-    users = [
-        user for user in root.iter("X_HW_WebUserInfoInstance")
-        if user.get("UserName", "").strip().lower() == "superadmin"
-    ]
+    accounts = {}
+    for user in root.iter("X_HW_WebUserInfoInstance"):
+        name = user.get("UserName", "").strip().lower()
+        if name in {"superadmin", "admin"}:
+            accounts.setdefault(name, []).append(user)
+    users = accounts.get("superadmin", [])
     if len(users) != 1:
         raise ValueError(f"Expected one superadmin account; found {len(users)}")
     encrypted = users[0].get("FactoryPassword")
     if not encrypted:
         raise ValueError("FactoryPassword not found for superadmin")
-    return _decrypt_field(encrypted)
+    credentials = {"superadmin": _decrypt_field(encrypted)}
+    admins = accounts.get("admin", [])
+    if len(admins) == 1:
+        admin = admins[0]
+        # Password can contain an AES-wrapped hash when PassMode is 1, 2 or 3.
+        # FactoryPassword contains the recoverable factory credential.
+        factory = admin.get("FactoryPassword")
+        if factory:
+            credentials["admin"] = _decrypt_field(factory) if factory.startswith("$2") else factory
+        elif admin.get("PassMode") == "0" and admin.get("Password"):
+            value = admin.get("Password")
+            credentials["admin"] = _decrypt_field(value) if value.startswith("$2") else value
+    return credentials, _device_info(root)
+
+
+def extract_credentials(config: bytes) -> dict:
+    return extract_backup(config)[0]
+
+
+def extract_password(config: bytes) -> str:
+    return extract_credentials(config)["superadmin"]

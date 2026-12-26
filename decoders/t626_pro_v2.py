@@ -1,10 +1,12 @@
-"""Extract the superadmin web password from a T626 Pro V2 (FW V1.0.12+) backup."""
+"""Extract web account passwords from a T626 Pro V2 (FW V1.0.12+) backup."""
 
 import hashlib
 import re
 import shutil
 import subprocess
 import xml.etree.ElementTree as ET
+
+from .t626.device_info import extract_device_info
 
 
 def _derive_key(mac: str, sn: str) -> bytes:
@@ -75,7 +77,7 @@ def _decrypt_config(config: bytes, mac: str, sn: str) -> str:
     raise ValueError("Decryption failed. Verify the router MAC address and GPON serial number")
 
 
-def extract_password(config: bytes, mac: str, sn: str) -> str:
+def extract_backup(config: bytes, mac: str, sn: str) -> tuple:
     xml = _decrypt_config(config, mac, sn)
     try:
         root = ET.fromstring(xml)
@@ -95,4 +97,16 @@ def extract_password(config: bytes, mac: str, sn: str) -> str:
     password = users[0]
     if not password:
         raise ValueError("web_passwd not found for superadmin")
-    return password
+    credentials = {"superadmin": password}
+    admins = [password for username, password in accounts if username.strip().lower() == "admin"]
+    if len(admins) == 1 and admins[0]:
+        credentials["admin"] = admins[0]
+    return credentials, extract_device_info(xml)
+
+
+def extract_credentials(config: bytes, mac: str, sn: str) -> dict:
+    return extract_backup(config, mac, sn)[0]
+
+
+def extract_password(config: bytes, mac: str, sn: str) -> str:
+    return extract_credentials(config, mac, sn)["superadmin"]
