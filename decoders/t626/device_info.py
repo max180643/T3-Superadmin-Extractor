@@ -1,7 +1,18 @@
-"""Read GPON serial number and device MAC from decrypted T626 Pro XML."""
+"""Read device identifiers from decrypted T626 Pro XML."""
 
 import html
 import re
+
+
+MAC_RE = re.compile(r'(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}|[0-9a-fA-F]{12}')
+USERNAME_MAC_RE = re.compile(r'([0-9a-fA-F]{12})@[^\s@]+')
+
+
+def _format_mac(value: str) -> str:
+    if not MAC_RE.fullmatch(value):
+        return ""
+    digits = re.sub(r'[:-]', '', value).upper()
+    return ':'.join(digits[i:i + 2] for i in range(0, 12, 2))
 
 
 def _attribute(tag: str, name: str) -> str:
@@ -26,13 +37,19 @@ def extract_device_info(xml: str) -> dict:
         if value:
             info["gpon_sn"] = value
 
-    mac = _from_tag(xml, "mapcfg", ("AL-MAC",))
-    mac_block = re.search(r'<Mac\b[^>]*>(.*?)</Mac\s*>', xml, re.I | re.S)
-    if not mac and mac_block:
-        mac = _from_tag(mac_block.group(1), "Entry", ("WAN_MAC",))
+    mac = _format_mac(_from_tag(xml, "DeviceInfo", ("MACAddress", "MacAddress")))
     if not mac:
-        mac = _from_tag(xml, "DeviceInfo", ("MACAddress", "MacAddress"))
-    if re.fullmatch(r'(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}|[0-9a-fA-F]{12}', mac):
+        # Some T626 backups carry the sticker MAC as the first 12 hex digits
+        # of a WAN account username. Ignore this hint if accounts disagree.
+        candidates = set()
+        for entry in re.finditer(r'<Entry\d+\b[^>]*>', xml, re.I):
+            username = _attribute(entry.group(0), "Username")
+            match = USERNAME_MAC_RE.fullmatch(username)
+            if match:
+                candidates.add(_format_mac(match.group(1)))
+        if len(candidates) == 1:
+            mac = candidates.pop()
+    if mac:
         info["mac"] = mac
 
     return info
